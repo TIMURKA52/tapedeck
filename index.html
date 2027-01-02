@@ -78,6 +78,8 @@ small,.muted,.meta{color:var(--muted);font-size:14px}
 .empty{padding:52px 16px;flex-direction:column;text-align:center;gap:16px;color:var(--muted)}
 .empty h3{color:var(--text);font-size:21px}
 .empty p{max-width:480px}
+.empty .links{justify-content:center}
+#catalog>p[role=status]{margin:0 0 20px}
 .skeleton{opacity:.5;animation:pulse 1.1s ease-in-out infinite alternate}
 @keyframes pulse{to{opacity:.95}}
 dialog{background:var(--surface);color:var(--text);padding:0;border:1px solid var(--line);border-radius:22px;width:min(480px,94vw);max-height:90dvh;overscroll-behavior:contain}
@@ -418,11 +420,13 @@ async function api(path,signal){
       headers:{'X-API-KEY':key},signal:timeout.signal,redirect:'error'
     });
   } catch(e){
-    throw Error(timeout.signal.aborted?'Сервис отвечает слишком долго.':'Не удалось подключиться к каталогу. Проверьте интернет.');
+    if(timeout.signal.aborted)throw Error('Каталог не ответил за 15 секунд.');
+    throw Error(navigator.onLine===false?'Нет подключения к интернету.':'Не удалось получить ответ от каталога. Попробуйте позже.');
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort',abort);
   }
+  if(response.status>=500)throw Error(`Каталог временно недоступен (HTTP ${response.status}). Повторите поиск позже.`);
   if(!response.ok) throw Error(({
     401:'Сервис не принял API-ключ. Проверьте его в настройках.',
     402:'Лимит запросов исчерпан. Попробуйте позже.',
@@ -436,19 +440,24 @@ async function load(next=1){
   if(request)request.abort();
   const ctrl=request=new AbortController();
   const top=view==='top';
+  if(next===1){rows=[];page=pages=tvPage=0;}
   busy=true;error='';render();
   try {
     const path=top ? `v2.2/films/collections?type=${collection}&page=${next}` :
-      `v2.1/films/search-by-keyword?keyword=${encodeURIComponent(term)}&page=${next}`;
+      `v2.2/films?keyword=${encodeURIComponent(term)}&type=ALL&order=NUM_VOTE&page=${next}`;
     const data=await api(path,ctrl.signal);
     if(ctrl.signal.aborted) return;
-    const list=top?data.items:data.films;
+    const list=data.items;
     if(!Array.isArray(list)) throw Error('В ответе нет списка фильмов.');
     const films=list.map(normalize).filter(m=>m.id>0);
     rows=unique([...rows,...films]);
     page=next;
-    pages=films.length?Math.min(Number(data.totalPages||data.pagesCount)||1,top?50:20):page;
-  } catch(e){if(!ctrl.signal.aborted) error=e.message;}
+    pages=films.length?Math.min(Number(data.totalPages)||1,top?50:20):page;
+  } catch(e){
+    if(ctrl.signal.aborted)return;
+    error=e.message;
+    if(!top && next===1)rows=localSearch();
+  }
   finally{if(!ctrl.signal.aborted){busy=false;render();}}
 }
 function refresh(){
@@ -682,6 +691,8 @@ function render(){
     return !x||!y ? Number(!!y)-Number(!!x) : (x-y)*(order==='new'?-1:1);
   });
   if(order==='rating')shown.sort((a,b)=>(parseFloat(b.rating)||0)-(parseFloat(a.rating)||0));
+  const localFallback=error && home && page===0 && rows.length>0;
+  if(localFallback)html+=`<p class="muted" role="status">${esc(error)} Показаны совпадения из подборки, истории и избранного.</p>`;
   if(rows.length)html+=tv?tvList(shown):`<div class="grid">${shown.map(m=>card(m)).join('')}</div>`;
   else if(busy)html+='<div role="status" aria-label="Идёт загрузка" class="grid">'+
     '<div class="poster skeleton"></div>'.repeat(5)+'</div>';
@@ -691,7 +702,11 @@ function render(){
     else if(home||top) html+=empty('Ничего не найдено',home?'Попробуйте другое название фильма или сериала.':'В этой подборке пока нет фильмов.',backHome);
     else html+=empty(view==='history'?'История пока пуста':'В избранном пока пусто',view==='history'?'Здесь появятся 20 последних открытых фильмов.':'Нажмите на сердечко на постере, чтобы сохранить фильм.',backHome);
   }
-  if(error)html+=empty('Не удалось загрузить фильмы',error,'<div class="links"><button class="primary" data-action="more">Повторить</button><button class="secondary" data-action="settings">API-ключ</button></div>');
+  if(localFallback)html+='<button class="secondary more" data-action="more">Повторить поиск в каталоге</button>';
+  else if(error){
+    const external=home&&term?`<a class="secondary" target="${tv?'_self':'_blank'}" rel="noopener noreferrer" href="https://www.kinopoisk.ru/index.php?kp_query=${encodeURIComponent(term)}">Искать на Кинопоиске ↗</a>`:'';
+    html+=empty(page?'Не удалось загрузить следующую страницу':'Не удалось загрузить фильмы',error,`<div class="links"><button class="primary" data-action="more">Повторить</button>${external}<button class="secondary" data-action="settings">API-ключ</button></div>`);
+  }
   else if(page<pages)html+=`<button class="secondary more" data-action="more" ${busy?'disabled':''}>${busy?'Загрузка…':'Показать ещё'}</button>`;
   catalog.innerHTML=html;
   afterRender();
